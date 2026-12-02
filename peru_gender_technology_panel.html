@@ -1690,6 +1690,7 @@ df &lt;- bind_rows(w10, w1723) %&gt;%
   arrange(key, year)
 
 stopifnot(!any(duplicated(df[c(&quot;key&quot;, &quot;year&quot;)])))
+stopifnot(all(is.finite(df$wt) &amp; df$wt &gt; 0))   # survey weights present, finite and positive
 cat(&quot;Observations:&quot;, nrow(df), &quot; Firms:&quot;, n_distinct(df$key), &quot;\n&quot;)</code></pre>
 <pre><code>Observations: 2990  Firms: 2258 </code></pre>
 <pre class="r"><code>table(df$year)</code></pre>

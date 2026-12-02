@@ -139,6 +139,7 @@ df <- bind_rows(w10, w1723) %>%
   arrange(key, year)
 
 stopifnot(!any(duplicated(df[c("key", "year")])))
+stopifnot(all(is.finite(df$wt) & df$wt > 0))   # survey weights present, finite and positive
 cat("Observations:", nrow(df), " Firms:", n_distinct(df$key), "\n")
 table(df$year)
 ```
