@@ -109,6 +109,7 @@ w10 <- old %>% filter(year == 2010) %>%
             cert     = yesno(b8),
             l1 = nonneg(l1), mgr_exp = nonneg(b7), d3c = nonneg(d3c), b2b = nonneg(b2b),
             multi    = yesno(a7),
+            wt       = as.numeric(wmedian),        # survey weight (median eligibility)
             region   = as.numeric(a2),
             sector   = case_when(a4b >= 15 & a4b <= 37 ~ "Manufacturing",
                                  a4b == 52 ~ "Retail", TRUE ~ "Other services"))
@@ -120,6 +121,7 @@ w1723 <- new %>%
             cert     = yesno(b8),
             l1 = nonneg(l1), mgr_exp = nonneg(b7), d3c = nonneg(d3c), b2b = nonneg(b2b),
             multi    = yesno(a7),
+            wt       = as.numeric(wmedian),        # survey weight (median eligibility)
             region   = as.numeric(a2),
             sector   = case_when(a4a %in% 1:4 ~ "Manufacturing",
                                  a4a == 5 ~ "Retail", TRUE ~ "Other services"))
@@ -133,6 +135,7 @@ df <- bind_rows(w10, w1723) %>%
          female_x23 = female * y2023,
          sector    = factor(sector, levels = c("Manufacturing", "Retail", "Other services")),
          region    = factor(region)) %>%
+  group_by(year) %>% mutate(wt_n = wt / mean(wt, na.rm = TRUE)) %>% ungroup() %>%   # weights rescaled to mean 1 within each wave
   arrange(key, year)
 
 stopifnot(!any(duplicated(df[c("key", "year")])))
@@ -140,7 +143,7 @@ cat("Observations:", nrow(df), " Firms:", n_distinct(df$key), "\n")
 table(df$year)
 ```
 
-**Why "part of a larger firm" is not a control.** The share of firms reporting that they belong to a larger firm drops from about 20–25% in 2010 and 2017 to about 1% in 2023 (see the descriptive table). Such a drop is implausible as a real change and points to a change in the questionnaire. Inside FE it would create artificial within-firm changes, so the variable is reported descriptively but not used as a control.
+**Why "part of a larger firm" is not a control.** The share of firms reporting that they belong to a larger firm drops from about 20–25% in 2010 and 2017 to about 1% in 2023 (see the descriptive table). Such a drop is implausible as a real change and is suggestive of a questionnaire or coding change. Inside FE it would create artificial within-firm changes, so the variable is reported descriptively but not used as a control.
 
 **Why firm age is not a control.** Age equals the survey year minus the founding year. With year dummies, the founding year is time-constant and is absorbed by the firm effect, so age cannot be separated from the year and firm effects in the FE model. To compare pooled OLS, RE and FE on the same specification, age is left out of all models.
 
@@ -217,12 +220,12 @@ $$
 
 $E(y\mid\mathbf x) = P(y=1\mid\mathbf x)$, so coefficients are changes in probability. $\beta_1$ is the female–male gap before the pandemic (2010 and 2017), $\beta_1+\beta_3$ the gap in 2023, and $\beta_3$ the change in the gap.
 
-Pooled OLS treats the composite error $v_{it} = a_i + u_{it}$ as one error. It is consistent only if $a_i$ is uncorrelated with the regressors, and the errors of the same firm are correlated over time, so standard errors are **clustered by firm**. The LPM error is heteroskedastic by construction ($\text{Var}(v\mid\mathbf x) = p(\mathbf x)[1-p(\mathbf x)]$), which clustering also handles.
+Pooled OLS treats the composite error $v_{it} = a_i + u_{it}$ as one error. It is consistent only if both $a_i$ and $u_{it}$ are uncorrelated with the regressors in the same wave, and the errors of the same firm are correlated over time, so standard errors are **clustered by firm**. The LPM error is heteroskedastic by construction ($\text{Var}(v\mid\mathbf x) = p(\mathbf x)[1-p(\mathbf x)]$), which clustering also handles.
 
 ```{r pols}
 ctrl_tv <- c("ln_emp", "mgr_exp", "exporter", "foreign")      # time-varying controls (see note on "multi" above)
 rhs     <- paste(c("female", "female_x23", "y2017", "y2023", ctrl_tv), collapse = " + ")
-rhs_tc  <- paste(rhs, "+ sector + region")                               # + time-constant controls
+rhs_tc  <- paste(rhs, "+ sector + region")                               # + sector and region (nearly time-constant; they change for a few firms)
 
 est_sample <- function(v) df %>% filter(if_all(all_of(c(v, "female", ctrl_tv, "sector", "region")), ~ !is.na(.x)))
 pdat <- function(v) pdata.frame(as.data.frame(est_sample(v)), index = c("key", "year"))
@@ -249,10 +252,10 @@ for (v in c("website", "cert")) {
 
 ## Probit check of the functional form
 
-Probit models $P(y=1\mid\mathbf x) = \Phi(\mathbf x'\boldsymbol\beta)$ and keeps predictions in $[0,1]$. Coefficients are not partial effects, so I report **average partial effects** (APEs) of being female-led, separately for the pre-pandemic waves and 2023, and their difference — the probability-scale counterpart of $\beta_3$ (the coefficient on an interaction in a nonlinear model is not itself the interaction effect). Standard errors come from a firm-cluster bootstrap (199 replications).
+Probit models $P(y=1\mid\mathbf x) = \Phi(\mathbf x'\boldsymbol\beta)$ and keeps predictions in $[0,1]$. Coefficients are not partial effects, so I report **average partial effects** (APEs) of being female-led, separately for the pre-pandemic waves and 2023, and their difference — the probability-scale counterpart of $\beta_3$ (the coefficient on an interaction in a nonlinear model is not itself the interaction effect). Standard errors come from a firm-cluster bootstrap (999 replications); replications in which the probit fails or does not converge are dropped and counted.
 
 ```{r probit}
-probit_ape <- list(); for (v in c("website", "cert")) {
+boot_ok <- list(); probit_ape <- list(); for (v in c("website", "cert")) {
   d <- est_sample(v) %>% mutate(post = factor(y2023))
   m <- glm(as.formula(paste(v, "~", rhs_tc)), family = binomial(link = "probit"), data = d)
   # average discrete change of female 0 -> 1 (female_x23 updated consistently),
@@ -264,17 +267,22 @@ probit_ape <- list(); for (v in c("website", "cert")) {
   q0 <- predict(m, newdata = dd(d[d$y2023 == 1, ], 0), type = "response")
   est <- c(pre = mean(p1 - p0), post = mean(q1 - q0)); est["diff"] <- est["post"] - est["pre"]
   # firm-cluster bootstrap for the standard errors: resample whole firms
-  set.seed(1); rows_of <- split(seq_len(nrow(d)), d$key); B <- 199
+  set.seed(1); rows_of <- split(seq_len(nrow(d)), d$key); B <- 999
   boot <- replicate(B, {
     s  <- sample(names(rows_of), length(rows_of), replace = TRUE)
     db <- d[unlist(rows_of[s], use.names = FALSE), ]
     mb <- try(glm(formula(m), family = binomial(link = "probit"), data = db), silent = TRUE)
-    if (inherits(mb, "try-error")) return(rep(NA, 3))
-    a <- mean(predict(mb, dd(db[db$y2023 == 0, ], 1), type = "response") - predict(mb, dd(db[db$y2023 == 0, ], 0), type = "response"))
-    b <- mean(predict(mb, dd(db[db$y2023 == 1, ], 1), type = "response") - predict(mb, dd(db[db$y2023 == 1, ], 0), type = "response"))
-    c(a, b, b - a)
+    if (inherits(mb, "try-error") || !mb$converged) {
+      rep(NA_real_, 3)                       # failed or non-converged replication: dropped and counted
+    } else {
+      a <- mean(predict(mb, dd(db[db$y2023 == 0, ], 1), type = "response") - predict(mb, dd(db[db$y2023 == 0, ], 0), type = "response"))
+      b <- mean(predict(mb, dd(db[db$y2023 == 1, ], 1), type = "response") - predict(mb, dd(db[db$y2023 == 1, ], 0), type = "response"))
+      c(a, b, b - a)
+    }
   })
   se <- apply(boot, 1, sd, na.rm = TRUE)
+  boot_ok[[v]] <- sum(!is.na(boot[1, ]))
+  cat(v, ": converged bootstrap replications:", boot_ok[[v]], "of", B, "\n")
   probit_ape[[v]] <- data.frame(effect = names(est), estimate = est, se = se)
   cat("\n====", v, "====\n"); print(probit_ape[[v]], row.names = FALSE, digits = 3)
 }
@@ -288,9 +296,9 @@ $$
 y_{it} = \beta_1 F_{it} + \beta_3 (F_{it}\times D^{2023}_t) + \delta_1 D^{2017}_t + \delta_2 D^{2023}_t + \mathbf x_{it}'\boldsymbol\gamma + a_i + u_{it}
 $$
 
-- **Pooled OLS** ignores $a_i$: consistent only if $\text{Cov}(\mathbf x_{it}, a_i)=0$.
-- **Random effects** also assumes $\text{Cov}(\mathbf x_{it}, a_i)=0$ but uses the error structure (FGLS, quasi-demeaning) for efficiency. With an unbalanced panel the quasi-demeaning parameter $\theta_i$ differs by firm, because it depends on the number of waves $T_i$.
-- **Fixed effects** subtracts firm means, $\ddot y_{it} = y_{it} - \bar y_i$, removing $a_i$ and allowing any correlation between $a_i$ and the regressors. Firms observed only once contribute nothing. Time-constant variables (sector, region) drop out.
+- **Pooled OLS** ignores $a_i$: consistent only if the composite error $a_i+u_{it}$ is uncorrelated with the regressors in the same wave, which requires $\text{Cov}(\mathbf x_{it}, a_i)=0$.
+- **Random effects** assumes strict exogeneity of $u_{it}$ and $\text{Cov}(\mathbf x_{is}, a_i)=0$ in all waves, and uses the error structure (FGLS, quasi-demeaning). It is more efficient than pooled OLS or FE only under the conventional RE covariance assumptions, which a binary outcome does not fully satisfy. With an unbalanced panel the quasi-demeaning parameter $\theta_i$ differs by firm, because it depends on the number of waves $T_i$.
+- **Fixed effects** subtracts firm means, $\ddot y_{it} = y_{it} - \bar y_i$, removing $a_i$ and allowing any correlation between $a_i$ and the regressors. Firms observed only once contribute nothing. Time-constant variables drop out; sector and region change for a few firms (see Robustness), so they are omitted from the baseline FE specification and added in a robustness check.
 
 **What identifies the female coefficients in FE.** $\beta_1$ is identified only by firms whose manager gender changes between waves (the "switchers"). $\beta_3$ is identified by every female-led firm observed both in 2023 and in an earlier wave, because $F_{it}\times D^{2023}_t$ changes from 0 to 1 for those firms even when $F_{it}$ does not change.
 
@@ -351,7 +359,7 @@ Estimate by RE and test $H_0:\boldsymbol\xi=\mathbf 0$ with a cluster-robust Wal
 
 ```{r mundlak}
 wvars <- c("female", "female_x23", ctrl_tv)
-mundlak <- list(); mundlak_xi <- list(); mundlak_gender <- list(); for (v in c("website", "cert")) {
+mundlak <- list(); mundlak_xi <- list(); mundlak_gender <- list(); mundlak_fe <- list(); for (v in c("website", "cert")) {
   d <- est_sample(v) %>% group_by(key) %>%
     mutate(across(all_of(c(wvars, "y2017", "y2023")), mean, .names = "{.col}_bar")) %>% ungroup()
   bars <- paste0(wvars, "_bar")
@@ -378,6 +386,13 @@ mundlak <- list(); mundlak_xi <- list(); mundlak_gender <- list(); for (v in c("
             data = pdata.frame(as.data.frame(d), index = c("key", "year")), model = "pooling")
   cat(sprintf("  POLS + averages: female = %.4f, female_x23 = %.4f | FE: %.4f, %.4f\n",
               coef(mp)["female"], coef(mp)["female_x23"], coef(panel[[v]]$FE)["female"], coef(panel[[v]]$FE)["female_x23"]))
+
+  # Mundlak test in the specification that matches baseline FE exactly (no sector and region)
+  mf <- plm(as.formula(paste(v, "~", rhs, "+", paste(c(bars, "y2017_bar", "y2023_bar"), collapse = " + "))),
+            data = pdata.frame(as.data.frame(d), index = c("key", "year")), model = "random", random.method = "walhus")
+  Vf <- cl_vcov(mf)[bars, bars]; bf <- coef(mf)[bars]; sf <- as.numeric(t(bf) %*% solve(Vf) %*% bf)
+  mundlak_fe[[v]] <- c(stat = sf, p = pchisq(sf, length(bars), lower.tail = FALSE))
+  cat(sprintf("  Mundlak, FE-matched specification (no sector/region): chi2(%d) = %.2f   p = %.3f\n", length(bars), sf, mundlak_fe[[v]]["p"]))
 }
 ```
 
@@ -402,7 +417,7 @@ sx <- list(); for (v in c("website", "cert")) {
 
 # Testing for sample selection in the unbalanced panel
 
-The panel is unbalanced for two reasons: the survey **adds new firms** in each wave (refreshment samples, by design) and some firms **leave** (attrition: closure, refusal, non-contact). Refreshment by design is harmless; attrition is a problem if it is related to the idiosyncratic shocks $u_{it}$.
+The panel is unbalanced for two reasons: the survey **adds new firms** in each wave (refreshment samples, by design) and some firms **leave** (attrition: closure, refusal, non-contact). Refreshment is not by itself a source of bias in FE, although under a stratified design it can change the sample composition; attrition is a problem if it is related to the idiosyncratic shocks $u_{it}$.
 
 Following the course lecture (Wooldridge 2010, Section 19.9), under strict exogeneity the selection indicator of another period should not help explain $y_{it}$ once the regressors and $a_i$ are accounted for:
 
@@ -470,7 +485,7 @@ common <- list(); for (v in c("website", "cert")) {
   P <- pdata.frame(as.data.frame(d), index = c("key", "year"))
   ms <- list(POLS = plm(as.formula(paste(v, "~", rhs_tc)), data = P, model = "pooling"),
              RE   = plm(as.formula(paste(v, "~", rhs_tc)), data = P, model = "random"),
-             FE   = panel[[v]]$FE)
+             FE   = plm(as.formula(paste(v, "~", rhs)), data = P, model = "within"))   # re-estimated on the same sample
   common[[v]] <- t(sapply(ms, function(m) { ct <- coeftest(m, vcov = cl_vcov(m)); g <- gap23(m)
     c(b1 = ct["female", 1], se1 = ct["female", 2], b3 = ct["female_x23", 1], se3 = ct["female_x23", 2],
       gap = g[["est"]], se_gap = g[["se"]], p_gap = g[["p"]], n = nobs(m)) }))
@@ -527,7 +542,7 @@ fe_sr <- list(); for (v in c("website", "cert")) {
 The main model pools 2010 and 2017 into one pre-pandemic gap. Adding $F_{it}\times D^{2017}_t$ lets the 2017 gap differ from the 2010 gap.
 
 ```{r sep2017}
-sep17 <- list(); sep17_models <- list(); for (v in c("website", "cert")) {
+sep17 <- list(); sep17_models <- list(); sep17_wald <- list(); for (v in c("website", "cert")) {
   d <- est_sample(v) %>% mutate(female_x17 = female * y2017)
   P <- pdata.frame(as.data.frame(d), index = c("key", "year"))
   ms <- list(POLS = plm(as.formula(paste(v, "~", rhs_tc, "+ female_x17")), data = P, model = "pooling"),
@@ -538,7 +553,38 @@ sep17 <- list(); sep17_models <- list(); for (v in c("website", "cert")) {
     c(female = ct["female", 1], x17 = ct["female_x17", 1], se17 = ct["female_x17", 2], p17 = ct["female_x17", 4],
       x23 = ct["female_x23", 1], se23 = ct["female_x23", 2]) }))
   cat("\n====", v, "====\n"); print(round(sep17[[v]], 3))
+  # gap(2023) - gap(2017) = b23 - b17, and (2017->2023 change) - (2010->2017 change) = b23 - 2*b17
+  sep17_wald[[v]] <- t(sapply(ms, function(m) { V <- cl_vcov(m); b <- coef(m)
+    sapply(list(d23_17 = c(female_x23 = 1, female_x17 = -1), dd = c(female_x23 = 1, female_x17 = -2)), function(g) {
+      est <- sum(g * b[names(g)]); se <- sqrt(as.numeric(t(g) %*% V[names(g), names(g)] %*% g))
+      c(est = est, se = se, p = 2 * pnorm(-abs(est / se))) }) }))
+  cat("Wald tests: [gap23 - gap17] and [(23-17 change) - (17-10 change)], each est/se/p:\n"); print(round(sep17_wald[[v]], 3))
 }
+```
+
+## Survey weights
+
+The Enterprise Surveys are stratified by size, sector and region, and large firms are over-sampled. The main models are unweighted and describe the sample. As a check, pooled OLS is re-estimated with the World Bank's median-eligibility weights (`wmedian`), rescaled to mean one within each wave so that each wave keeps its share of the observations. FE and RE are not weighted, because the cross-sectional weights are not designed for longitudinal analysis.
+
+```{r weighted}
+wpols <- list(); for (v in c("website", "cert")) {
+  d <- est_sample(v) %>% filter(!is.na(wt_n))
+  # weighted pooled OLS with lm(); firm-clustered SEs from sandwich::vcovCL (plm's vcovHC does not support weights)
+  m <- lm(as.formula(paste(v, "~", rhs_tc)), data = d, weights = wt_n)
+  V <- vcovCL(m, cluster = ~key, type = "HC1"); ct <- coeftest(m, vcov = V)
+  gg <- c(female = 1, female_x23 = 1); ge <- sum(coef(m)[names(gg)]); gs <- sqrt(as.numeric(t(gg) %*% V[names(gg), names(gg)] %*% gg))
+  g <- c(est = ge, se = gs, p = 2 * pnorm(-abs(ge / gs)))
+  wpols[[v]] <- c(b1 = ct["female", 1], se1 = ct["female", 2], p1 = ct["female", 4],
+                  b3 = ct["female_x23", 1], se3 = ct["female_x23", 2], gap = g[["est"]], se_gap = g[["se"]], p_gap = g[["p"]], n = nobs(m))
+  cat("\n====", v, "weighted POLS ====\n"); print(round(wpols[[v]], 3))
+}
+```
+
+## Model fit
+
+```{r fit}
+for (v in c("website", "cert")) for (k in c("POLS", "RE", "FE"))
+  cat(sprintf("%-8s %-5s R2 = %.3f\n", v, k, plm::r.squared(panel[[v]][[k]])))
 ```
 
 # Tables for the paper
@@ -592,6 +638,7 @@ L <- c(L, paste0("Gap in 2023 ($\\beta_1+\\beta_3$) & ", paste(g23[1, ], collaps
        paste0(" & ", paste(g23[2, ], collapse = " & "), " \\\\"),
        "\\midrule",
        "Sector and region dummies & Yes & Yes & -- & Yes & Yes & -- \\\\",
+       paste0("$R^2$ & ", paste(sapply(cols, function(m) num(plm::r.squared(m))), collapse = " & "), " \\\\"),
        paste0("Observations & ", paste(sapply(cols, function(m) format(nobs(m), big.mark = ",")), collapse = " & "), " \\\\"),
        paste0("Firms & ", paste(sapply(cols, function(m) format(fe_n(m), big.mark = ",")), collapse = " & "), " \\\\"),
        paste0("Firms in $\\geq$2 waves & ", paste(sapply(cols, function(m) format(fe_n2(m), big.mark = ",")), collapse = " & "), " \\\\"),
