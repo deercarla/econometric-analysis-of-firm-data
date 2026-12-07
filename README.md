@@ -30,16 +30,6 @@ All of the analysis is in one R Markdown notebook, `peru_gender_technology_panel
 
 `peru_gender_technology_panel.html` is the rendered notebook. You can read it without running anything.
 
-## Repository structure
-
-```
-.
-├── peru_gender_technology_panel.Rmd    # full analysis
-├── peru_gender_technology_panel.html   # rendered output
-├── data/                               # survey files go here (not included, see below)
-├── tables/                             # created by the notebook
-└── figures/                            # created by the notebook
-```
 
 ## Data
 
